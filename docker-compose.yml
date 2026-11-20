@@ -1,0 +1,15 @@
+services:
+  db:
+    image: postgres:16
+    container_name: radar-db
+    environment:
+      POSTGRES_USER: radar
+      POSTGRES_PASSWORD: radar
+      POSTGRES_DB: insider
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+volumes:
+  pgdata:
