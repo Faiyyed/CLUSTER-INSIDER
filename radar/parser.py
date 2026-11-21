@@ -56,3 +56,10 @@ def parse_form4(xml_bytes, accession_no):
         })
     return rows
 
+
+
+def issuer_cik_of(xml_bytes):
+    """Just the issuer (company) CIK of a Form 4, even if it has no trades."""
+    root = etree.fromstring(xml_bytes, parser=etree.XMLParser(recover=True))
+    return _text(root, "issuer/issuerCik") if root is not None else None
+
