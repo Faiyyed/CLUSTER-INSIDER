@@ -81,21 +81,27 @@ if view.empty:
 
 # ---------- cluster table ----------
 st.subheader("Clusters")
+short_notes = {
+    "possible offering/IPO": "⚠️ likely IPO/offering",
+    "many insiders: check for company program": "⚠️ many insiders",
+}
+table = view.assign(flag=view["flag"].replace(short_notes))
 st.dataframe(
-    view[["ticker", "company_name", "window_start", "window_end",
-          "n_insiders", "total_value", "score", "flag"]],
+    table[["ticker", "company_name", "window_start", "window_end",
+           "n_insiders", "total_value", "score", "flag"]],
     hide_index=True,
     column_config={
         "ticker": "Ticker",
-        "company_name": "Company",
+        "company_name": st.column_config.TextColumn("Company", width="medium"),
         "window_start": st.column_config.DateColumn("First buy", format="MMM D, YYYY"),
         "window_end": st.column_config.DateColumn("Last buy", format="MMM D, YYYY"),
         "n_insiders": st.column_config.NumberColumn("Insiders"),
         "total_value": st.column_config.NumberColumn("Total $", format="$%,.0f"),
         "score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.0f"),
-        "flag": "Note",
+        "flag": st.column_config.TextColumn("Note", width="medium"),
     },
 )
+
 
 # ---------- drill-down ----------
 st.subheader("Look inside a cluster")
