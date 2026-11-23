@@ -10,7 +10,7 @@ import sys
 
 import requests
 
-from radar.edgar import accession_from_url, download_form4_xml, form4_urls_for_day
+from radar.edgar import download_form4, form4_filings_for_day
 from radar.load import count_buys, save, seen_accessions
 from radar.parser import issuer_cik_of, parse_form4
 
@@ -25,37 +25,41 @@ def recent_weekday():
 def load_day(day, limit=None):
     print(f"Fetching Form 4 index for {day} ...")
     try:
-        urls = form4_urls_for_day(day)
+        day_filings = form4_filings_for_day(day)
     except requests.HTTPError as e:
-        if e.response is not None and e.response.status_code == 404:
+        if e.response is not None and e.response.status_code in (403, 404):
             print("No index for that day (weekend, holiday, or not published yet).")
             return
         raise
 
+    items = list(day_filings.items())
     if limit:
-        urls = urls[:limit]
+        items = items[:limit]
     seen = seen_accessions()
-    new_urls = [u for u in urls if accession_from_url(u) not in seen]
-    print(f"{len(urls)} filings, {len(urls) - len(new_urls)} already in the database, "
-          f"{len(new_urls)} to download.")
+    new_items = [(acc, urls) for acc, urls in items if acc not in seen]
+    print(f"{len(items)} filings, {len(items) - len(new_items)} already in the database, "
+          f"{len(new_items)} to download.")
 
     before = count_buys()
-    filings, rows = [], []
-    for i, url in enumerate(new_urls, start=1):
-        xml = download_form4_xml(url)
-        if xml:
-            accession = accession_from_url(url)
+    filings, rows, missing = [], [], 0
+    for i, (accession, urls) in enumerate(new_items, start=1):
+        xml, url = download_form4(urls)
+        if xml is None:
+            missing += 1  # not on the SEC site at any listed address: skip it
+        else:
             issuer = issuer_cik_of(xml)
             if issuer:
                 filings.append({"accession_no": accession, "issuer_cik": issuer,
                                 "filed_at": day, "xml_url": url})
                 rows.extend(parse_form4(xml, accession))
         if i % 25 == 0:
-            print(f"  ...{i}/{len(new_urls)} filings read")
+            print(f"  ...{i}/{len(new_items)} filings read")
 
     save(filings, rows)
     after = count_buys()
     print(f"\nSaved {len(filings)} filings. Buys in database: {before} -> {after} (+{after - before}).")
+    if missing:
+        print(f"Skipped {missing} filing(s) the SEC listed but didn't have (404).")
 
 
 if __name__ == "__main__":
@@ -64,3 +68,4 @@ if __name__ == "__main__":
     load_day(day, limit)
 
     
+
