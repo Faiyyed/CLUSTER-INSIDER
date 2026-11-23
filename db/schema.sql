@@ -40,5 +40,6 @@ CREATE TABLE clusters (
     total_value    NUMERIC,
     score          NUMERIC,
     alerted        BOOLEAN DEFAULT FALSE,
+    flag           TEXT,
     UNIQUE (issuer_cik, window_start)
 );
