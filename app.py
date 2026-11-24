@@ -69,27 +69,31 @@ if clusters.empty:
     st.stop()
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Clusters shown", len(view))
+c1.metric("Clusters Shown", len(view))
 total = view["total_value"].sum()
-c2.metric("Total bought", f"${total / 1e9:.1f}B" if total >= 1e9 else f"${total / 1e6:.1f}M")
-c3.metric("Top score", f"{view['score'].max():.0f}" if len(view) else "–")
-c4.metric("Latest buying", view["window_end"].max().strftime("%b %d") if len(view) else "–")
+c2.metric("Total Bought", f"${total / 1e9:.1f}B" if total >= 1e9 else f"${total / 1e6:.1f}M")
+c3.metric("Top Score", f"{view['score'].max():.0f}" if len(view) else "–")
+c4.metric("Latest Buying", view["window_end"].max().strftime("%b %d") if len(view) else "–")
 
 if view.empty:
     st.warning("No clusters match these filters. Try lowering the minimum score.")
     st.stop()
 
-# ---------- cluster table ----------
+# ---------- cluster table (click a row to look inside) ----------
 st.subheader("Clusters")
+st.caption("Click a row to look inside that cluster.")
 short_notes = {
     "possible offering/IPO": "⚠️ likely IPO/offering",
     "many insiders: check for company program": "⚠️ many insiders",
 }
 table = view.assign(flag=view["flag"].replace(short_notes))
-st.dataframe(
+event = st.dataframe(
     table[["ticker", "company_name", "window_start", "window_end",
            "n_insiders", "total_value", "score", "flag"]],
     hide_index=True,
+    on_select="rerun",
+    selection_mode="single-row",
+    key="cluster_table",
     column_config={
         "ticker": "Ticker",
         "company_name": st.column_config.TextColumn("Company", width="medium"),
@@ -102,15 +106,12 @@ st.dataframe(
     },
 )
 
-
 # ---------- drill-down ----------
-st.subheader("Look inside a cluster")
-labels = {
-    i: f"{r.ticker} · {r.company_name} · {r.window_start:%b %d} – {r.window_end:%b %d} · score {r.score:.0f}"
-    for i, r in view.iterrows()
-}
-choice = st.selectbox("Cluster", options=list(labels), format_func=labels.get)
-sel = view.loc[choice]
+picked = event.selection.rows
+sel = view.iloc[picked[0] if picked else 0]  # nothing clicked yet: show the top cluster
+st.subheader(f"Inside the cluster: {sel['ticker']} · {sel['company_name']}")
+st.caption(f"{sel['window_start']:%b %d} – {sel['window_end']:%b %d, %Y} · "
+           f"{sel['n_insiders']} insiders · score {sel['score']:.0f}")
 
 buys = load_buys(sel["issuer_cik"], sel["window_start"].date(), sel["window_end"].date())
 if sel["flag"]:
