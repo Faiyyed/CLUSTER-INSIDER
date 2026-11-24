@@ -1,8 +1,12 @@
 """Backtest: how did each cluster's stock do after the buying became public,
-compared with the S&P 500 (SPY) over the same days?"""
+compared with the market over exactly the same days?
+
+Two benchmarks: SPY (S&P 500, large companies) and IWM (Russell 2000, small
+companies). Most cluster stocks are small, so IWM is usually the fairer test."""
 import datetime as dt
 import time
 
+import numpy as np
 import pandas as pd
 import yfinance as yf
 from sqlalchemy import text
@@ -11,7 +15,8 @@ from radar.clusters import NO_TICKER
 from radar.load import engine
 
 HORIZONS = [30, 90, 180]  # calendar days after entry
-BENCHMARK = "SPY"
+BENCHMARKS = {"spy": "SPY", "iwm": "IWM"}
+BENCH_NAMES = {"spy": "S&P 500 (SPY)", "iwm": "small caps (IWM)"}
 
 
 def yahoo_symbol(ticker):
@@ -53,23 +58,22 @@ def clusters_to_test():
     """), engine, parse_dates=["window_start", "window_end", "last_filed"])
 
 
-def returns_for(closes, spy, entry_after):
+def returns_for(closes, benches, entry_after):
     """Buy at the close of the first trading day AFTER the info was public;
-    measure the return at each horizon, and SPY's over exactly the same days."""
+    measure the return at each horizon, and each benchmark's over the same days."""
     entry_day, entry_px = first_close_after(closes, entry_after, strictly_after=True)
     row = {"entry_date": entry_day, "entry_price": entry_px}
     if entry_day is None:
         return row
-    _, spy_entry = first_close_after(spy, entry_day)
     for h in HORIZONS:
         target = entry_day + pd.Timedelta(days=h)
         exit_day, exit_px = first_close_after(closes, target)
-        spy_exit_day, spy_exit = first_close_after(spy, target)
-        if exit_day is None or spy_exit_day is None or spy_entry is None:
-            row[f"ret_{h}"] = row[f"spy_{h}"] = None  # not enough time has passed yet
-        else:
-            row[f"ret_{h}"] = exit_px / entry_px - 1
-            row[f"spy_{h}"] = spy_exit / spy_entry - 1
+        row[f"ret_{h}"] = None if exit_day is None else exit_px / entry_px - 1
+        for key, series in benches.items():
+            _, b_entry = first_close_after(series, entry_day)
+            b_exit_day, b_exit = first_close_after(series, target)
+            ok = exit_day is not None and b_exit_day is not None and b_entry is not None
+            row[f"{key}_{h}"] = b_exit / b_entry - 1 if ok else None
     return row
 
 
@@ -79,9 +83,12 @@ def run_backtest(pause=0.5):
         return pd.DataFrame()
     start = (clusters["window_start"].min() - pd.Timedelta(days=10)).date()
     end = (dt.date.today() + dt.timedelta(days=1)).isoformat()
-    spy = fetch_closes(BENCHMARK, start, end)
-    if spy.empty:
-        raise RuntimeError("Could not download SPY prices from Yahoo Finance.")
+    benches = {}
+    for key, symbol in BENCHMARKS.items():
+        benches[key] = fetch_closes(symbol, start, end)
+        if benches[key].empty:
+            raise RuntimeError(f"Could not download {symbol} prices from Yahoo Finance.")
+        time.sleep(pause)
 
     results, price_cache = [], {}
     for i, c in enumerate(clusters.itertuples(), start=1):
@@ -95,22 +102,25 @@ def run_backtest(pause=0.5):
             closes = price_cache[symbol]
             entry_after = c.last_filed if pd.notna(c.last_filed) else c.window_end
             if not closes.empty:
-                row.update(returns_for(closes, spy, entry_after))
+                row.update(returns_for(closes, benches, entry_after))
         results.append(row)
         if i % 10 == 0:
             print(f"  ...{i}/{len(clusters)} clusters priced")
 
     df = pd.DataFrame(results)
-    for col in ["entry_date", "entry_price"] + [f"{k}_{h}" for h in HORIZONS for k in ("ret", "spy")]:
+    for col in RESULT_COLS:
         if col not in df:
             df[col] = None
     df["entry_date"] = pd.to_datetime(df["entry_date"]).dt.date
     return df
 
 
+RESULT_COLS = (["entry_date", "entry_price"]
+               + [f"{k}_{h}" for h in HORIZONS for k in ["ret", *BENCHMARKS]])
+
+
 def save_returns(df):
-    cols = ["issuer_cik", "window_start", "symbol", "last_filed", "entry_date", "entry_price",
-            "ret_30", "spy_30", "ret_90", "spy_90", "ret_180", "spy_180"]
+    cols = ["issuer_cik", "window_start", "symbol", "last_filed", *RESULT_COLS]
     records = df[cols].astype(object).where(df[cols].notna(), None).to_dict("records")
     with engine.begin() as conn:
         conn.execute(text(f"""
@@ -123,17 +133,16 @@ def save_returns(df):
 
 def load_results():
     """Clusters joined with their measured returns (fractions, e.g. 0.05 = +5%)."""
-    df = pd.read_sql(text("""
+    numbers = ", ".join(f"r.{c}::float AS {c}" for c in RESULT_COLS[1:])
+    df = pd.read_sql(text(f"""
         SELECT c.ticker, c.window_start, c.window_end, c.n_insiders, c.score::float AS score,
-               COALESCE(c.flag, '') AS flag, r.entry_date, r.entry_price::float AS entry_price,
-               r.ret_30::float AS ret_30, r.spy_30::float AS spy_30,
-               r.ret_90::float AS ret_90, r.spy_90::float AS spy_90,
-               r.ret_180::float AS ret_180, r.spy_180::float AS spy_180
+               COALESCE(c.flag, '') AS flag, r.entry_date, {numbers}
         FROM clusters c
         JOIN cluster_returns r ON r.issuer_cik = c.issuer_cik AND r.window_start = c.window_start
     """), engine)
     for h in HORIZONS:
-        df[f"excess_{h}"] = df[f"ret_{h}"] - df[f"spy_{h}"]
+        for key in BENCHMARKS:
+            df[f"excess_{key}_{h}"] = df[f"ret_{h}"] - df[f"{key}_{h}"]
     df["bucket"] = pd.cut(df["score"], [0, 60, 80, 101], right=False,
                           labels=["score < 60", "score 60-79", "score 80+"])
     df["group"] = df["flag"].map(lambda f: "likely IPO/offering" if f.startswith("possible") else "")
@@ -141,21 +150,51 @@ def load_results():
     return df
 
 
-def summary(df, horizon):
-    """Per group: how many clusters have a result, average/median return vs SPY, % that beat SPY."""
-    col = f"excess_{horizon}"
+def bootstrap_ci(values, n_boot=5000, seed=0):
+    """95% range for the AVERAGE: resample the clusters with replacement 5,000 times,
+    take each resample's average, and keep the middle 95%. No normal-curve assumption,
+    which matters because stock returns have a few huge winners."""
+    values = np.asarray(values, dtype=float)
+    if len(values) < 2:
+        return np.nan, np.nan
+    rng = np.random.default_rng(seed)  # fixed seed: same answer every run
+    means = rng.choice(values, size=(n_boot, len(values)), replace=True).mean(axis=1)
+    low, high = np.percentile(means, [2.5, 97.5])
+    return low, high
+
+
+def verdict(low, high):
+    if np.isnan(low):
+        return "too few"
+    if low > 0:
+        return "beat (likely real)"
+    if high < 0:
+        return "lagged (likely real)"
+    return "could be luck"
+
+
+def summary(df, horizon, bench="iwm"):
+    """Per group: clusters measured, average return vs the benchmark with a 95% range,
+    median, % that beat it, and whether the difference is bigger than the noise."""
+    col = f"excess_{bench}_{horizon}"
     measured = df.dropna(subset=[col])
     if measured.empty:
         return pd.DataFrame()
+
     def stats(g):
+        low, high = bootstrap_ci(g[col])
         return pd.Series({
             "clusters": len(g),
             "avg_return": g[f"ret_{horizon}"].mean(),
-            "avg_spy": g[f"spy_{horizon}"].mean(),
+            "avg_bench": g[f"{bench}_{horizon}"].mean(),
             "avg_excess": g[col].mean(),
+            "ci_low": low,
+            "ci_high": high,
             "median_excess": g[col].median(),
-            "beat_spy": (g[col] > 0).mean(),
+            "beat": (g[col] > 0).mean(),
+            "verdict": verdict(low, high),
         })
+
     groups = measured.groupby("group", observed=True).apply(stats, include_groups=False)
     others = measured[measured["group"] != "likely IPO/offering"]
     if len(others):

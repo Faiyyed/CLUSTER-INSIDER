@@ -43,3 +43,20 @@ CREATE TABLE clusters (
     flag           TEXT,
     UNIQUE (issuer_cik, window_start)
 );
+
+CREATE TABLE IF NOT EXISTS cluster_returns (
+    issuer_cik    TEXT,
+    window_start  DATE,
+    symbol        TEXT,
+    last_filed    DATE,
+    entry_date    DATE,
+    entry_price   NUMERIC,
+    ret_30  NUMERIC, spy_30  NUMERIC,
+    ret_90  NUMERIC, spy_90  NUMERIC,
+    ret_180 NUMERIC, spy_180 NUMERIC,
+    iwm_30  NUMERIC, iwm_90  NUMERIC, iwm_180 NUMERIC,
+    computed_at   TIMESTAMP,
+    PRIMARY KEY (issuer_cik, window_start)
+);
+EOF
+
